@@ -15,6 +15,14 @@
 (define-data-var reward-per-pickup uint u100000000)
 (define-data-var min-time-between-pickups uint u144)
 
+(define-constant ERR-SEASON-NOT-ENDED (err u107))
+(define-constant ERR-MILESTONE-NOT-REACHED (err u108))
+
+(define-data-var current-season uint u1)
+(define-data-var season-start-block uint u0)
+(define-data-var season-duration uint u1008)
+(define-data-var top-leaderboard-size uint u10)
+
 (define-map user-stats principal {
   total-pickups: uint,
   total-rewards: uint,
@@ -198,6 +206,119 @@
   (begin
     (try! (ft-burn? waste-token amount tx-sender))
     (var-set total-supply (- (var-get total-supply) amount))
+    (ok true)
+  )
+)
+
+
+(define-map season-leaderboard { season: uint, rank: uint } { 
+  user: principal, 
+  score: uint 
+})
+
+(define-map user-season-stats { user: principal, season: uint } {
+  pickups: uint,
+  score: uint,
+  rank: uint
+})
+
+(define-map milestone-rewards uint uint)
+
+(define-read-only (get-current-season)
+  (var-get current-season)
+)
+
+(define-read-only (get-season-info)
+  (ok {
+    current-season: (var-get current-season),
+    start-block: (var-get season-start-block),
+    duration: (var-get season-duration),
+    blocks-remaining: (if (> (+ (var-get season-start-block) (var-get season-duration)) stacks-block-height)
+                        (- (+ (var-get season-start-block) (var-get season-duration)) stacks-block-height)
+                        u0)
+  })
+)
+
+(define-read-only (get-user-season-stats-read (user principal) (season uint))
+  (map-get? user-season-stats { user: user, season: season })
+)
+
+(define-read-only (get-leaderboard-entry (season uint) (rank uint))
+  (map-get? season-leaderboard { season: season, rank: rank })
+)
+
+(define-read-only (get-milestone-reward (milestone uint))
+  (map-get? milestone-rewards milestone)
+)
+
+(define-public (update-leaderboard-after-pickup)
+  (let (
+    (current-season-val (var-get current-season))
+    (existing-stats (default-to { pickups: u0, score: u0, rank: u0 } 
+                    (map-get? user-season-stats { user: tx-sender, season: current-season-val })))
+    (new-pickups (+ (get pickups existing-stats) u1))
+    (new-score (+ (get score existing-stats) u100))
+  )
+    (map-set user-season-stats 
+      { user: tx-sender, season: current-season-val }
+      { pickups: new-pickups, score: new-score, rank: u0 })
+    (simple-leaderboard-insert current-season-val tx-sender new-score)
+  )
+)
+
+(define-private (simple-leaderboard-insert (season uint) (user principal) (score uint))
+  (let (
+    (rank-1 (map-get? season-leaderboard { season: season, rank: u1 }))
+    (rank-2 (map-get? season-leaderboard { season: season, rank: u2 }))
+    (rank-3 (map-get? season-leaderboard { season: season, rank: u3 }))
+  )
+    (if (is-none rank-1)
+      (begin
+        (map-set season-leaderboard { season: season, rank: u1 } { user: user, score: score })
+        (ok true))
+      (if (> score (get score (unwrap-panic rank-1)))
+        (begin
+          (map-set season-leaderboard { season: season, rank: u3 } (unwrap-panic rank-2))
+          (map-set season-leaderboard { season: season, rank: u2 } (unwrap-panic rank-1))
+          (map-set season-leaderboard { season: season, rank: u1 } { user: user, score: score })
+          (ok true))
+        (if (is-none rank-2)
+          (begin
+            (map-set season-leaderboard { season: season, rank: u2 } { user: user, score: score })
+            (ok true))
+          (if (> score (get score (unwrap-panic rank-2)))
+            (begin
+              (map-set season-leaderboard { season: season, rank: u3 } (unwrap-panic rank-2))
+              (map-set season-leaderboard { season: season, rank: u2 } { user: user, score: score })
+              (ok true))
+            (if (is-none rank-3)
+              (begin
+                (map-set season-leaderboard { season: season, rank: u3 } { user: user, score: score })
+                (ok true))
+              (if (> score (get score (unwrap-panic rank-3)))
+                (begin
+                  (map-set season-leaderboard { season: season, rank: u3 } { user: user, score: score })
+                  (ok true))
+                (ok false)))))))
+  )
+)
+
+(define-public (start-new-season)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (asserts! (or (is-eq (var-get season-start-block) u0) 
+                  (>= stacks-block-height (+ (var-get season-start-block) (var-get season-duration)))) 
+              ERR-SEASON-NOT-ENDED)
+    (var-set current-season (+ (var-get current-season) u1))
+    (var-set season-start-block stacks-block-height)
+    (ok (var-get current-season))
+  )
+)
+
+(define-public (set-milestone-reward (milestone uint) (reward uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (map-set milestone-rewards milestone reward)
     (ok true)
   )
 )
