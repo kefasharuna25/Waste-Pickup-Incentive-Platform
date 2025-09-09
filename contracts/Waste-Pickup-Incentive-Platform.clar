@@ -6,6 +6,16 @@
 (define-constant ERR-INSUFFICIENT-BALANCE (err u104))
 (define-constant ERR-INVALID-AMOUNT (err u105))
 
+(define-constant ACHIEVEMENT-FIRST-PICKUP u1)
+(define-constant ACHIEVEMENT-WEEKLY-WARRIOR u2)
+(define-constant ACHIEVEMENT-ECO-GUARDIAN u3)
+(define-constant ACHIEVEMENT-MILESTONE-10 u4)
+
+(define-constant ERR-ACHIEVEMENT-NOT-FOUND (err u200))
+(define-constant ERR-BADGE-NOT-OWNED (err u201))
+(define-constant ERR-ACHIEVEMENT-ALREADY-EARNED (err u202))
+
+
 (define-fungible-token waste-token)
 
 (define-data-var token-name (string-ascii 32) "WastePickupToken")
@@ -319,6 +329,99 @@
   (begin
     (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
     (map-set milestone-rewards milestone reward)
+    (ok true)
+  )
+)
+
+(define-non-fungible-token achievement-badge uint)
+
+(define-data-var next-badge-id uint u1)
+
+(define-map achievement-definitions uint {
+  name: (string-ascii 32),
+  description: (string-ascii 100),
+  criteria-type: (string-ascii 20),
+  criteria-value: uint,
+  is-active: bool
+})
+
+(define-map user-badges principal (list 50 uint))
+
+(define-map badge-owners uint principal)
+
+(define-map user-achievement-progress { user: principal, achievement-id: uint } uint)
+
+(map-set achievement-definitions ACHIEVEMENT-FIRST-PICKUP {
+  name: "First Pickup",
+  description: "Completed your first waste pickup",
+  criteria-type: "pickup-count",
+  criteria-value: u1,
+  is-active: true
+})
+
+(map-set achievement-definitions ACHIEVEMENT-WEEKLY-WARRIOR {
+  name: "Weekly Warrior",
+  description: "Complete 7 pickups in one week",
+  criteria-type: "weekly-pickups",
+  criteria-value: u7,
+  is-active: true
+})
+
+(map-set achievement-definitions ACHIEVEMENT-ECO-GUARDIAN {
+  name: "Eco Guardian",
+  description: "Reach 50 total pickups",
+  criteria-type: "pickup-count",
+  criteria-value: u50,
+  is-active: true
+})
+
+(map-set achievement-definitions ACHIEVEMENT-MILESTONE-10 {
+  name: "Milestone 10",
+  description: "Complete 10 verified pickups",
+  criteria-type: "pickup-count",
+  criteria-value: u10,
+  is-active: true
+})
+
+(define-read-only (get-achievement-definition (achievement-id uint))
+  (map-get? achievement-definitions achievement-id)
+)
+
+(define-read-only (get-user-badges (user principal))
+  (default-to (list) (map-get? user-badges user))
+)
+
+(define-read-only (get-badge-owner (badge-id uint))
+  (nft-get-owner? achievement-badge badge-id)
+)
+
+(define-read-only (check-user-progress (user principal) (achievement-id uint))
+  (default-to u0 (map-get? user-achievement-progress { user: user, achievement-id: achievement-id }))
+)
+
+(define-public (award-achievement (user principal) (achievement-id uint))
+  (let (
+    (achievement (unwrap! (map-get? achievement-definitions achievement-id) ERR-ACHIEVEMENT-NOT-FOUND))
+    (badge-id (var-get next-badge-id))
+    (current-badges (get-user-badges user))
+  )
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (try! (nft-mint? achievement-badge badge-id user))
+    (map-set badge-owners badge-id user)
+    (map-set user-badges user (unwrap-panic (as-max-len? (append current-badges badge-id) u50)))
+    (var-set next-badge-id (+ badge-id u1))
+    (ok badge-id)
+  )
+)
+
+(define-public (transfer-badge (badge-id uint) (sender principal) (recipient principal))
+  (let (
+    (current-owner (unwrap! (nft-get-owner? achievement-badge badge-id) ERR-BADGE-NOT-OWNED))
+  )
+    (asserts! (is-eq tx-sender sender) ERR-OWNER-ONLY)
+    (asserts! (is-eq current-owner sender) ERR-BADGE-NOT-OWNED)
+    (try! (nft-transfer? achievement-badge badge-id sender recipient))
+    (map-set badge-owners badge-id recipient)
     (ok true)
   )
 )
