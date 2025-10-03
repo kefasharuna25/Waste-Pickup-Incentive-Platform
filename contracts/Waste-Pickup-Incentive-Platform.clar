@@ -425,3 +425,74 @@
     (ok true)
   )
 )
+
+(define-constant ERR-REPUTATION-UPDATE-FAILED (err u300))
+
+(define-map user-reputation principal {
+  score: uint,
+  verification-rate: uint,
+  total-verified: uint,
+  total-rejected: uint,
+  trust-level: uint,
+  reward-multiplier: uint
+})
+
+(define-read-only (get-user-reputation (user principal))
+  (default-to {
+    score: u0,
+    verification-rate: u100,
+    total-verified: u0,
+    total-rejected: u0,
+    trust-level: u1,
+    reward-multiplier: u100
+  } (map-get? user-reputation user))
+)
+
+(define-read-only (calculate-trust-level (verification-rate uint) (total-verified uint))
+  (if (and (>= verification-rate u95) (>= total-verified u50))
+    u5
+    (if (and (>= verification-rate u90) (>= total-verified u30))
+      u4
+      (if (and (>= verification-rate u85) (>= total-verified u15))
+        u3
+        (if (and (>= verification-rate u75) (>= total-verified u5))
+          u2
+          u1))))
+)
+
+(define-read-only (get-multiplier-for-trust-level (trust-level uint))
+  (if (is-eq trust-level u5) u300
+    (if (is-eq trust-level u4) u250
+      (if (is-eq trust-level u3) u200
+        (if (is-eq trust-level u2) u150
+          u100))))
+)
+
+(define-public (update-reputation-on-verification (user principal) (verified bool))
+  (let (
+    (current-rep (get-user-reputation user))
+    (current-verified (get total-verified current-rep))
+    (current-rejected (get total-rejected current-rep))
+    (new-verified (if verified (+ current-verified u1) current-verified))
+    (new-rejected (if verified current-rejected (+ current-rejected u1)))
+    (total-reports (+ new-verified new-rejected))
+    (new-rate (if (> total-reports u0) (/ (* new-verified u100) total-reports) u100))
+    (new-trust (calculate-trust-level new-rate new-verified))
+    (new-multiplier (get-multiplier-for-trust-level new-trust))
+    (base-score (get score current-rep))
+    (score-change (if verified u10 u0))
+    (penalty (if verified u0 u25))
+    (new-score (if (> base-score penalty) (+ (- base-score penalty) score-change) score-change))
+  )
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (map-set user-reputation user {
+      score: new-score,
+      verification-rate: new-rate,
+      total-verified: new-verified,
+      total-rejected: new-rejected,
+      trust-level: new-trust,
+      reward-multiplier: new-multiplier
+    })
+    (ok new-trust)
+  )
+)
