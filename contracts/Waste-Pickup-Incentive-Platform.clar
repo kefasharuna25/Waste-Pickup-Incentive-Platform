@@ -15,6 +15,18 @@
 (define-constant ERR-BADGE-NOT-OWNED (err u201))
 (define-constant ERR-ACHIEVEMENT-ALREADY-EARNED (err u202))
 
+(define-constant ERR-NO-STAKE-FOUND (err u400))
+(define-constant ERR-STAKE-LOCKED (err u401))
+(define-constant ERR-INVALID-DURATION (err u402))
+(define-constant ERR-NO-REWARDS (err u403))
+
+(define-constant DURATION-TIER-1 u1008)
+(define-constant DURATION-TIER-2 u2016)
+(define-constant DURATION-TIER-3 u4032)
+
+(define-constant APY-TIER-1 u10)
+(define-constant APY-TIER-2 u25)
+(define-constant APY-TIER-3 u50)
 
 (define-fungible-token waste-token)
 
@@ -494,5 +506,83 @@
       reward-multiplier: new-multiplier
     })
     (ok new-trust)
+  )
+)
+
+(define-map user-stakes principal {
+  staked-amount: uint,
+  stake-start-block: uint,
+  stake-duration: uint,
+  apy-rate: uint,
+  last-claim-block: uint
+})
+
+(define-read-only (get-stake-info (user principal))
+  (map-get? user-stakes user)
+)
+
+(define-read-only (calculate-pending-rewards (user principal))
+  (match (map-get? user-stakes user)
+    stake-data
+      (let (
+        (blocks-elapsed (- stacks-block-height (get last-claim-block stake-data)))
+        (staked-amt (get staked-amount stake-data))
+        (apy (get apy-rate stake-data))
+        (reward-per-block (/ (* staked-amt apy) (* u100 u52560)))
+      )
+        (ok (* reward-per-block blocks-elapsed))
+      )
+    (ok u0)
+  )
+)
+
+(define-public (stake-tokens (amount uint) (duration-tier uint))
+  (let (
+    (duration (if (is-eq duration-tier u1) DURATION-TIER-1
+                (if (is-eq duration-tier u2) DURATION-TIER-2
+                  (if (is-eq duration-tier u3) DURATION-TIER-3 u0))))
+    (apy (if (is-eq duration-tier u1) APY-TIER-1
+           (if (is-eq duration-tier u2) APY-TIER-2
+             (if (is-eq duration-tier u3) APY-TIER-3 u0))))
+  )
+    (asserts! (> duration u0) ERR-INVALID-DURATION)
+    (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+    (try! (ft-burn? waste-token amount tx-sender))
+    (var-set total-supply (- (var-get total-supply) amount))
+    (map-set user-stakes tx-sender {
+      staked-amount: amount,
+      stake-start-block: stacks-block-height,
+      stake-duration: duration,
+      apy-rate: apy,
+      last-claim-block: stacks-block-height
+    })
+    (ok true)
+  )
+)
+
+(define-public (claim-staking-rewards)
+  (let (
+    (stake-data (unwrap! (map-get? user-stakes tx-sender) ERR-NO-STAKE-FOUND))
+    (pending-rewards (unwrap! (calculate-pending-rewards tx-sender) ERR-NO-REWARDS))
+  )
+    (asserts! (> pending-rewards u0) ERR-NO-REWARDS)
+    (try! (ft-mint? waste-token pending-rewards tx-sender))
+    (var-set total-supply (+ (var-get total-supply) pending-rewards))
+    (map-set user-stakes tx-sender (merge stake-data { last-claim-block: stacks-block-height }))
+    (ok pending-rewards)
+  )
+)
+
+(define-public (unstake-tokens)
+  (let (
+    (stake-data (unwrap! (map-get? user-stakes tx-sender) ERR-NO-STAKE-FOUND))
+    (unlock-block (+ (get stake-start-block stake-data) (get stake-duration stake-data)))
+  )
+    (asserts! (>= stacks-block-height unlock-block) ERR-STAKE-LOCKED)
+    (try! (claim-staking-rewards))
+    (try! (ft-mint? waste-token (get staked-amount stake-data) tx-sender))
+    (var-set total-supply (+ (var-get total-supply) (get staked-amount stake-data)))
+    (map-delete user-stakes tx-sender)
+    (ok (get staked-amount stake-data))
   )
 )
